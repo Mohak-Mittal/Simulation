@@ -1,0 +1,767 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AURA-7 · Particle Robot — GPU Particle Simulation</title>
+<style>
+  :root {
+    --ink: #1c2433;
+    --sub: #64748b;
+    --line: #e5eaf2;
+    --accent: #2563eb;
+    --accent2: #0891b2;
+    --bg: #f7f8fa;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; overflow: hidden; background: var(--bg); }
+  body { font-family: 'Inter', -apple-system, 'Segoe UI', system-ui, sans-serif; color: var(--ink); }
+  #scene { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; cursor: crosshair; }
+  .vignette {
+    position: fixed; inset: 0; pointer-events: none;
+    background: radial-gradient(ellipse at 50% 42%, rgba(255,255,255,0) 52%, rgba(43,56,88,0.08) 100%);
+  }
+
+  .ui {
+    position: fixed; inset: 0; pointer-events: none;
+    display: flex; flex-direction: column; justify-content: space-between;
+    padding: clamp(16px, 3vw, 40px);
+  }
+  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+  .brand .overline {
+    font-size: clamp(0.55rem, 1.1vw, 0.7rem); letter-spacing: 0.32em; text-transform: uppercase;
+    color: var(--accent2); font-weight: 600; margin-bottom: 8px;
+  }
+  .brand h1 {
+    font-size: clamp(1.2rem, 2.6vw, 1.9rem); font-weight: 700; letter-spacing: -0.01em; color: var(--ink);
+  }
+  .brand h1 span { color: var(--accent); }
+  .brand .tagline { margin-top: 6px; font-size: clamp(0.65rem, 1.2vw, 0.8rem); color: var(--sub); }
+
+  .hud {
+    text-align: right; font-variant-numeric: tabular-nums;
+    font-size: clamp(0.6rem, 1.15vw, 0.78rem); line-height: 2.0; letter-spacing: 0.14em; text-transform: uppercase;
+    color: var(--sub); background: rgba(255,255,255,0.65); backdrop-filter: blur(6px);
+    border: 1px solid var(--line); border-radius: 12px; padding: 10px 16px;
+  }
+  .hud b { color: var(--ink); font-weight: 700; }
+  .hud .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #10b981; margin-right: 6px; animation: pulse 2s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+  footer { display: flex; flex-direction: column; gap: 14px; align-items: center; }
+  .controls { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; pointer-events: auto; }
+  .controls button {
+    pointer-events: auto; cursor: pointer; font-family: inherit;
+    background: rgba(255,255,255,0.85); border: 1px solid var(--line); color: var(--ink);
+    padding: 10px 22px; border-radius: 999px;
+    font-size: clamp(0.65rem, 1.2vw, 0.8rem); font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase;
+    backdrop-filter: blur(8px); transition: all 0.2s ease;
+  }
+  .controls button:hover { border-color: var(--accent); color: var(--accent); box-shadow: 0 4px 18px rgba(37,99,235,0.15); transform: translateY(-1px); }
+  .controls button.primary { background: var(--ink); border-color: var(--ink); color: #fff; }
+  .controls button.primary:hover { background: #2c3850; border-color: #2c3850; color: #fff; }
+  .hint {
+    font-size: clamp(0.6rem, 1.05vw, 0.72rem); color: var(--sub); letter-spacing: 0.16em;
+    text-transform: uppercase; text-align: center; line-height: 1.8;
+  }
+  .hint kbd {
+    font-family: inherit; background: #fff; border: 1px solid var(--line); border-bottom-width: 2px;
+    border-radius: 4px; padding: 1px 6px; font-size: 0.9em; color: var(--ink);
+  }
+
+  .overlay {
+    position: fixed; inset: 0; background: var(--bg); z-index: 20;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+    transition: opacity 0.7s ease; text-align: center; padding: 24px;
+  }
+  .overlay.hide { opacity: 0; pointer-events: none; }
+  .spinner {
+    width: 42px; height: 42px; border-radius: 50%;
+    border: 3px solid var(--line); border-top-color: var(--accent);
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .overlay .msg { font-size: 0.85rem; letter-spacing: 0.2em; text-transform: uppercase; color: var(--sub); }
+  .overlay.err .spinner { border-color: var(--line); border-top-color: #ef4444; animation: none; }
+  .overlay.err .msg { color: #b91c1c; letter-spacing: 0.05em; text-transform: none; line-height: 1.6; max-width: 480px; }
+
+  @media (max-width: 640px) {
+    .hud { display: none; }
+    .hint .desk { display: none; }
+  }
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div class="vignette"></div>
+
+<div class="ui">
+  <header>
+    <div class="brand">
+      <div class="overline">GPU Particle Simulation · WebGL2</div>
+      <h1>AURA<span>-7</span> · Particle Robot</h1>
+      <div class="tagline">A floating robot assembled from millions of tiny particles that follow your cursor</div>
+    </div>
+    <div class="hud">
+      <div><span class="dot"></span>Live</div>
+      <div>Particles <b id="stat-count">—</b></div>
+      <div>FPS <b id="stat-fps">—</b></div>
+      <div>Mode <b id="stat-mode">Assembling…</b></div>
+    </div>
+  </header>
+  <footer>
+    <div class="hint">
+      Move your cursor through the particles — they follow it, then re-form ·
+      <span class="desk">Drag to orbit · Scroll to zoom · <kbd>Space</kbd> disperse · <kbd>R</kbd> reset</span>
+    </div>
+    <div class="controls">
+      <button id="btn-mode" class="primary">Disperse</button>
+      <button id="btn-reset">Reset View</button>
+    </div>
+  </footer>
+</div>
+
+<div class="overlay" id="loading">
+  <div class="spinner"></div>
+  <div class="msg" id="load-msg">Assembling particles…</div>
+</div>
+<div class="overlay hide" id="error">
+  <div class="spinner"></div>
+  <div class="msg" id="err-msg"></div>
+</div>
+
+<script>
+(() => {
+'use strict';
+
+const canvas = document.getElementById('scene');
+const loadingEl = document.getElementById('loading');
+const loadMsg = document.getElementById('load-msg');
+const errorEl = document.getElementById('error');
+const errMsg = document.getElementById('err-msg');
+
+function fail(msg) {
+  errorEl.classList.remove('hide');
+  errorEl.classList.add('err');
+  errMsg.textContent = msg;
+  loadingEl.classList.add('hide');
+}
+
+let gl = null;
+try {
+  gl = canvas.getContext('webgl2', {
+    antialias: false, alpha: false, depth: false, stencil: false,
+    powerPreference: 'high-performance', preserveDrawingBuffer: false
+  });
+} catch (e) { /* handled below */ }
+if (!gl) { fail('This experience needs WebGL2, which your browser or device does not support. Please try a recent version of Chrome, Edge, Firefox or Safari.'); return; }
+
+canvas.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault();
+  fail('The graphics context was lost. Please reload the page.');
+});
+
+/* ================= Shaders ================= */
+
+const SIM_VERT = `#version 300 es
+precision highp float;
+layout(location=0) in vec4 a_pos;
+layout(location=1) in vec4 a_vel;
+layout(location=2) in vec4 a_home;
+uniform vec4  u_rot;      // cy, sy, cx, sx
+uniform float u_time;
+uniform float u_dt60;
+uniform vec3  u_mouse;    // x, y (css px), z = active flag
+uniform vec2  u_viewport; // css px
+uniform float u_fov;
+uniform float u_camZ;
+uniform float u_mouseR;
+uniform float u_scatter;
+uniform float u_bob;
+out vec4 out_pos;
+out vec4 out_vel;
+
+float hash(float n){ return fract(sin(n)*43758.5453123); }
+vec3 hash3(float n){ return vec3(hash(n*1.13+0.71), hash(n*2.37+3.17), hash(n*4.91+5.71)); }
+
+vec3 toView(vec3 p){
+  vec3 v1 = vec3(u_rot.x*p.x + u_rot.y*p.z, p.y, -u_rot.y*p.x + u_rot.x*p.z);
+  return vec3(v1.x, u_rot.z*v1.y - u_rot.w*v1.z, u_rot.w*v1.y + u_rot.z*v1.z);
+}
+vec3 viewToModel(vec3 v){
+  vec3 u1 = vec3(v.x, u_rot.z*v.y + u_rot.w*v.z, -u_rot.w*v.y + u_rot.z*v.z);
+  return vec3(u_rot.x*u1.x - u_rot.y*u1.z, u1.y, u_rot.y*u1.x + u_rot.x*u1.z);
+}
+
+void main(){
+  float id = float(gl_VertexID);
+
+  // Spring target in model space: home position (with floating bob) or scatter cloud
+  vec3 h = a_home.xyz;
+  h.y += u_bob;
+  vec3 sc = (hash3(id) - 0.5) * vec3(1000.0, 760.0, 1000.0);
+  sc.y += 40.0;
+  vec3 target = mix(h, sc, u_scatter);
+
+  vec3 p = a_pos.xyz;
+  vec3 v = a_vel.xyz;
+
+  // Spring back to the model
+  v += (target - p) * 0.0165 * u_dt60;
+
+  // Mouse attraction: particles FOLLOW the cursor (never flee), then re-form
+  if (u_mouse.z > 0.5 && u_scatter < 0.6) {
+    vec3 view = toView(p);
+    float s = u_fov / max(60.0, u_camZ - view.z);
+    // GL NDC has +y up; mouse clientY is y-down -> flip y to match cursor space
+    vec2 sp = vec2(u_viewport.x*0.5 + view.x*s, u_viewport.y*0.5 - view.y*s);
+    vec2 d = u_mouse.xy - sp;
+    float dist = length(d);
+    if (dist < u_mouseR && dist > 0.5) {
+      float fall = 1.0 - dist / u_mouseR;
+      fall *= fall;
+      vec2 dir = d / dist;
+      vec2 f2 = (dir * 2.6 + vec2(-dir.y, dir.x) * 0.9) * fall * u_dt60;
+      v += viewToModel(vec3(f2, 0.0));
+    }
+  }
+
+  // Idle micro-motion so the surface shimmers
+  v += (vec3(hash(id*1.37), hash(id*2.71), hash(id*3.97)) - 0.5) * 0.16 * u_dt60;
+
+  // Damping + integration
+  v *= pow(0.885, u_dt60);
+  float spd = length(v);
+  if (spd > 34.0) v *= 34.0 / spd;
+  p += v * u_dt60;
+
+  out_pos = vec4(p, a_pos.w);
+  out_vel = vec4(v, a_vel.w);
+  gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+}`;
+
+// WebGL2 requires a fragment shader at link time even when rasterization is discarded
+const SIM_FRAG = `#version 300 es
+precision mediump float;
+out vec4 o;
+void main(){ o = vec4(0.0); }`;
+
+const RENDER_VERT = `#version 300 es
+precision highp float;
+layout(location=0) in vec4 a_pos;
+layout(location=1) in vec4 a_home;
+uniform vec4  u_rot;
+uniform vec2  u_viewport;
+uniform float u_fov;
+uniform float u_camZ;
+uniform float u_dpr;
+uniform float u_floorY;
+uniform float u_reflect;
+out vec3 v_color;
+out float v_alpha;
+
+float hash(float n){ return fract(sin(n)*43758.5453123); }
+
+void main(){
+  vec3 p = a_pos.xyz;
+  float origY = p.y;
+  if (u_reflect > 0.5) p.y = 2.0*u_floorY - p.y;
+
+  vec3 v1 = vec3(u_rot.x*p.x + u_rot.y*p.z, p.y, -u_rot.y*p.x + u_rot.x*p.z);
+  vec3 view = vec3(v1.x, u_rot.z*v1.y - u_rot.w*v1.z, u_rot.w*v1.y + u_rot.z*v1.z);
+  float s = u_fov / max(60.0, u_camZ - view.z);
+  gl_Position = vec4(view.x/(u_viewport.x*0.5), view.y/(u_viewport.y*0.5), 0.0, (u_camZ - view.z)/u_fov);
+
+  float id = float(gl_VertexID);
+  float h1 = hash(id*0.911 + 0.5);
+  float h2 = hash(id*1.713 + 2.3);
+  float mat = a_home.w;
+
+  vec3 body = mix(vec3(0.12,0.17,0.29), vec3(0.24,0.32,0.48), clamp((origY+180.0)/400.0, 0.0, 1.0));
+  vec3 c = body;
+  float sz = 1.0;
+  if (mat > 2.5 && mat < 3.5)      { c = vec3(0.02,0.58,0.76); sz = 2.4; } // eyes + chest core (cyan glow)
+  else if (mat > 3.5)              { c = vec3(0.88,0.48,0.10); sz = 1.6; } // amber accents
+  else if (mat > 1.5)              { c = vec3(0.62,0.70,0.82); sz = 0.9; } // face plate
+  else if (mat > 0.5)              { c = vec3(0.08,0.11,0.19); sz = 0.9; } // joints
+
+  c *= 0.88 + h2*0.30;
+
+  float dist = u_camZ - view.z;
+  float t = clamp((dist - 680.0) / 520.0, 0.0, 1.0);
+  c = mix(c, vec3(1.0), t*0.55);
+  v_alpha = mix(0.95, 0.32, t);
+
+  if (u_reflect > 0.5) {
+    float fade = 1.0 - clamp((origY - u_floorY)/280.0, 0.0, 1.0);
+    v_alpha *= 0.17 * fade;
+    c = mix(c, vec3(1.0), 0.35);
+  }
+  v_color = c;
+
+  float base = (0.8 + h1*0.9) * sz * (s / 0.80);
+  gl_PointSize = clamp(base, 0.7, 3.4) * u_dpr;
+}`;
+
+const RENDER_FRAG = `#version 300 es
+precision mediump float;
+in vec3 v_color;
+in float v_alpha;
+out vec4 outColor;
+void main(){
+  if (v_alpha < 0.004) discard;
+  vec2 q = gl_PointCoord*2.0 - 1.0;
+  float r2 = dot(q,q);
+  if (r2 > 1.0) discard;
+  outColor = vec4(v_color, v_alpha * (1.0 - r2*0.5));
+}`;
+
+const FLOOR_VERT = `#version 300 es
+precision highp float;
+layout(location=0) in vec2 a_xz;
+uniform vec4  u_rot;
+uniform vec2  u_viewport;
+uniform float u_fov;
+uniform float u_camZ;
+uniform float u_floorY;
+out vec2 v_g;
+void main(){
+  vec3 p = vec3(a_xz.x, u_floorY, a_xz.y);
+  vec3 v1 = vec3(u_rot.x*p.x + u_rot.y*p.z, p.y, -u_rot.y*p.x + u_rot.x*p.z);
+  vec3 view = vec3(v1.x, u_rot.z*v1.y - u_rot.w*v1.z, u_rot.w*v1.y + u_rot.z*v1.z);
+  float s = u_fov / max(60.0, u_camZ - view.z);
+  // real clip-space w so varyings interpolate perspective-correctly
+  gl_Position = vec4(view.x/(u_viewport.x*0.5), view.y/(u_viewport.y*0.5), 0.0, (u_camZ - view.z)/u_fov);
+  v_g = a_xz;
+}`;
+
+const FLOOR_FRAG = `#version 300 es
+precision highp float;
+in vec2 v_g;
+uniform float u_bob;
+out vec4 outColor;
+void main(){
+  float r0 = length(v_g);
+  float fade = 1.0 - smoothstep(320.0, 1350.0, r0);
+
+  // anti-aliased grid lines (minor every 40u, major every 200u)
+  vec2 q = v_g / 40.0;
+  vec2 w = fwidth(q);
+  vec2 a = abs(fract(q - 0.5) - 0.5) / max(w, vec2(0.0001));
+  float minor = 1.0 - min(min(a.x, a.y), 1.0);
+  vec2 q2 = v_g / 200.0;
+  vec2 w2 = fwidth(q2);
+  vec2 a2 = abs(fract(q2 - 0.5) - 0.5) / max(w2, vec2(0.0001));
+  float major = 1.0 - min(min(a2.x, a2.y), 1.0);
+  float gridA = fade * max(minor*0.22, major*0.40);
+
+  // soft shadow under the floating robot (breathes with the bob)
+  float shA = 0.16 * (1.0 - smoothstep(55.0, 200.0 - u_bob*2.5, r0)) * fade;
+
+  float aAll = clamp(gridA + shA, 0.0, 1.0);
+  if (aAll < 0.003) discard;
+  vec3 col = mix(vec3(0.30,0.37,0.52), vec3(0.26,0.32,0.46), clamp(shA/max(aAll,0.001), 0.0, 1.0));
+  outColor = vec4(col, aAll);
+}`;
+
+/* ================= GL helpers ================= */
+
+function makeShader(type, src) {
+  const sh = gl.createShader(type);
+  gl.shaderSource(sh, src);
+  gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+    throw new Error('Shader compile failed: ' + gl.getShaderInfoLog(sh));
+  }
+  return sh;
+}
+
+function makeProgram(vsSrc, fsSrc, tfVaryings) {
+  const p = gl.createProgram();
+  gl.attachShader(p, makeShader(gl.VERTEX_SHADER, vsSrc));
+  if (fsSrc) gl.attachShader(p, makeShader(gl.FRAGMENT_SHADER, fsSrc));
+  if (tfVaryings) gl.transformFeedbackVaryings(p, tfVaryings, gl.SEPARATE_ATTRIBS);
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    throw new Error('Program link failed: ' + gl.getProgramInfoLog(p));
+  }
+  return p;
+}
+
+function U(prog, names) {
+  const o = {};
+  for (const n of names) o[n] = gl.getUniformLocation(prog, n);
+  return o;
+}
+
+function makeBuf(data, usage) {
+  const b = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, b);
+  gl.bufferData(gl.ARRAY_BUFFER, data, usage);
+  return b;
+}
+
+function makeVAO(entries) {
+  const v = gl.createVertexArray();
+  gl.bindVertexArray(v);
+  for (const [loc, buf, size] of entries) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+  }
+  gl.bindVertexArray(null);
+  return v;
+}
+
+/* ================= Configuration ================= */
+
+const isMobile = (matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 820);
+const MAX_N   = isMobile ? 600000 : 1600000;   // particle budget (auto-tuned up to this)
+const MIN_N   = 120000;
+let   N       = isMobile ? 320000 : 700000;    // live count, grows/shrinks with measured FPS
+
+const FOV      = 760;
+const CAMZ     = 950;
+const FLOOR_Y  = -175;
+const MOUSE_R  = 175;
+
+let dpr = Math.min(window.devicePixelRatio || 1, 2);
+function resize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  canvas.width  = Math.max(2, Math.round(w * dpr));
+  canvas.height = Math.max(2, Math.round(h * dpr));
+  canvas.style.width = w + 'px';
+  canvas.style.height = h + 'px';
+  gl.viewport(0, 0, canvas.width, canvas.height);
+}
+window.addEventListener('resize', resize);
+resize();
+
+/* ================= Robot model: surface samplers ================= */
+
+function buildHome(max) {
+  const a = new Float32Array(max * 4);
+  const R = Math.random;
+
+  // sphere surface
+  const sp = (cx, cy, cz, r) => {
+    const u = R()*2 - 1, ph = R()*Math.PI*2, s = Math.sqrt(1 - u*u);
+    return [cx + r*s*Math.cos(ph) + (R()-0.5), cy + r*u + (R()-0.5), cz + r*s*Math.sin(ph) + (R()-0.5)];
+  };
+  // capsule surface (vertical-ish segment + caps)
+  const cap = (x1, y1, z1, x2, y2, z2, r) => {
+    const t = R();
+    if (t < 0.12) return sp(x1, y1, z1, r);
+    if (t < 0.24) return sp(x2, y2, z2, r);
+    const tt = R(), u = R()*2 - 1, ph = R()*Math.PI*2, s = Math.sqrt(1 - u*u);
+    return [x1 + (x2-x1)*tt + r*s*Math.cos(ph), y1 + (y2-y1)*tt + r*u, z1 + (z2-z1)*tt + r*s*Math.sin(ph)];
+  };
+  // open cylinder surface
+  const cyl = (x1, y1, z1, x2, y2, z2, r) => {
+    const tt = R(), u = R()*2 - 1, ph = R()*Math.PI*2, s = Math.sqrt(1 - u*u);
+    return [x1 + (x2-x1)*tt + r*s*Math.cos(ph), y1 + (y2-y1)*tt + r*u, z1 + (z2-z1)*tt + r*s*Math.sin(ph)];
+  };
+  // rounded box (superellipsoid shell)
+  const rbox = (cx, cy, cz, hx, hy, hz, e) => {
+    const u = R()*2 - 1, ph = R()*Math.PI*2, s = Math.sqrt(1 - u*u);
+    const dx = s*Math.cos(ph), dy = u, dz = s*Math.sin(ph);
+    const k = v => Math.sign(v) * Math.pow(Math.abs(v), e);
+    return [cx + hx*k(dx) + (R()-0.5), cy + hy*k(dy) + (R()-0.5), cz + hz*k(dz) + (R()-0.5)];
+  };
+  // ring lying in a z-plane
+  const ringZ = (cx, cy, cz, r, tube) => {
+    const a = R()*Math.PI*2;
+    return [cx + Math.cos(a)*r + (R()-0.5)*tube, cy + Math.sin(a)*r + (R()-0.5)*tube, cz + (R()-0.5)*tube];
+  };
+  // disc in a z-plane
+  const discZ = (cx, cy, cz, r) => {
+    const a = R()*Math.PI*2, rr = Math.sqrt(R())*r;
+    return [cx + Math.cos(a)*rr, cy + Math.sin(a)*rr, cz + (R()-0.5)];
+  };
+
+  // materials: 0 body, 1 joint (dark), 2 face plate, 3 cyan glow (eyes/core), 4 amber accent
+  // Each part gets a share of the budget; parts are INTERLEAVED statistically across
+  // the whole index range so that any prefix [0, N) (auto-tuned draw count) contains
+  // the complete robot in correct proportions.
+  const parts = [
+    [0.26,  () => rbox(0, 0, 0, 44, 58, 24, 0.55), 0],            // torso
+    [0.16,  () => rbox(0, 95, 0, 31, 26, 25, 0.55), 0],           // head
+    [0.05,  () => rbox(0, 97, 25.5, 22, 17, 1.5, 0.5), 2],        // face plate
+    [0.010, () => sp(-16, 101, 28.5, 7.5), 3],                    // left eye
+    [0.010, () => sp( 16, 101, 28.5, 7.5), 3],                    // right eye
+    [0.008, () => cyl(0, 121, 0, 0, 141, 0, 2.6), 1],             // antenna rod
+    [0.007, () => sp(0, 145, 0, 6), 4],                           // antenna tip
+    [0.005, () => cyl(-31, 95, 0, -38, 95, 0, 7), 1],             // left ear
+    [0.005, () => cyl( 31, 95, 0,  38, 95, 0, 7), 1],             // right ear
+    [0.015, () => cyl(0, 57, 0, 0, 71, 0, 11), 1],                // neck
+    [0.02,  () => ringZ(0, 18, 26.2, 15, 2.4), 4],                // chest ring
+    [0.010, () => discZ(0, 18, 26.8, 10.5), 3],                   // chest core glow
+    [0.025, () => sp(-55, 45, 0, 16), 1],                         // left shoulder
+    [0.025, () => sp( 55, 45, 0, 16), 1],                         // right shoulder
+    [0.035, () => cap(-55, 45, 0, -62, -5, 0, 9.5), 0],           // left upper arm
+    [0.035, () => cap( 55, 45, 0,  62, -5, 0, 9.5), 0],           // right upper arm
+    [0.010, () => sp(-62, -5, 0, 10.5), 1],                       // left elbow
+    [0.010, () => sp( 62, -5, 0, 10.5), 1],                       // right elbow
+    [0.025, () => cap(-62, -5, 0, -66, -52, 0, 8.5), 0],          // left forearm
+    [0.025, () => cap( 62, -5, 0,  66, -52, 0, 8.5), 0],          // right forearm
+    [0.020, () => sp(-66, -64, 0, 12.5), 1],                      // left hand
+    [0.020, () => sp( 66, -64, 0, 12.5), 1],                      // right hand
+    [0.04,  () => rbox(0, -72, 0, 28, 14, 15, 0.5), 1],           // pelvis
+    [0.05,  () => cap(-26, -84, 0, -26, -155, 0, 12), 0],         // left leg
+    [0.05,  () => cap( 26, -84, 0,  26, -155, 0, 12), 0],         // right leg
+    [0.030, () => rbox(-29, -166, 7, 24, 9, 15, 0.45), 1],        // left foot
+    [0.030, () => rbox( 29, -166, 7, 24, 9, 15, 0.45), 1],        // right foot
+  ];
+
+  const total = parts.reduce((s, p) => s + p[0], 0);
+  const cum = new Float64Array(parts.length);
+  let acc = 0;
+  for (let i = 0; i < parts.length; i++) { acc += parts[i][0] / total; cum[i] = acc; }
+
+  for (let i = 0; i < max; i++) {
+    const r = R();
+    let lo = 0, hi = parts.length - 1;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (cum[mid] < r) lo = mid + 1; else hi = mid; }
+    const part = parts[lo];
+    const p = part[1]();
+    a[i*4]   = p[0];
+    a[i*4+1] = p[1];
+    a[i*4+2] = p[2];
+    a[i*4+3] = part[2];
+  }
+  return a;
+}
+
+/* ================= GPU resources ================= */
+
+let simProg, renderProg, floorProg, uS, uR, uF;
+let homeBuf, posBuf, velBuf, vaoSim, vaoDraw, vaoFloor, floorVerts;
+let phase = 0;
+let started = false, firstFrame = true;
+
+function initGL() {
+  simProg = makeProgram(SIM_VERT, SIM_FRAG, ['out_pos', 'out_vel']);
+  renderProg = makeProgram(RENDER_VERT, RENDER_FRAG);
+  floorProg = makeProgram(FLOOR_VERT, FLOOR_FRAG);
+
+  uS = U(simProg, ['u_rot','u_time','u_dt60','u_mouse','u_viewport','u_fov','u_camZ','u_mouseR','u_scatter','u_bob']);
+  uR = U(renderProg, ['u_rot','u_viewport','u_fov','u_camZ','u_dpr','u_floorY','u_reflect']);
+  uF = U(floorProg, ['u_rot','u_viewport','u_fov','u_camZ','u_floorY','u_bob']);
+
+  loadMsg.textContent = 'Building ' + MAX_N.toLocaleString('en-US') + ' particles…';
+
+  const home = buildHome(MAX_N);
+  homeBuf = makeBuf(home, gl.STATIC_DRAW);
+
+  // start scattered -> the robot assembles itself on load
+  const posInit = new Float32Array(MAX_N * 4);
+  for (let i = 0; i < MAX_N; i++) {
+    posInit[i*4]   = (Math.random() - 0.5) * 1100;
+    posInit[i*4+1] = (Math.random() - 0.5) * 800 + 60;
+    posInit[i*4+2] = (Math.random() - 0.5) * 1100;
+    posInit[i*4+3] = 0;
+  }
+  const velInit = new Float32Array(MAX_N * 4);
+
+  posBuf = [makeBuf(posInit, gl.DYNAMIC_COPY), makeBuf(posInit, gl.DYNAMIC_COPY)];
+  velBuf = [makeBuf(velInit, gl.DYNAMIC_COPY), makeBuf(velInit, gl.DYNAMIC_COPY)];
+
+  vaoSim = [
+    makeVAO([[0, posBuf[0], 4], [1, velBuf[0], 4], [2, homeBuf, 4]]),
+    makeVAO([[0, posBuf[1], 4], [1, velBuf[1], 4], [2, homeBuf, 4]])
+  ];
+  vaoDraw = [
+    makeVAO([[0, posBuf[0], 4], [1, homeBuf, 4]]),
+    makeVAO([[0, posBuf[1], 4], [1, homeBuf, 4]])
+  ];
+
+  // floor quad (two triangles, XZ plane)
+  const H = 1500;
+  floorVerts = new Float32Array([-H,-H,  H,-H,  H,H,  -H,-H,  H,H,  -H,H]);
+  const floorBuf = makeBuf(floorVerts, gl.STATIC_DRAW);
+  vaoFloor = makeVAO([[0, floorBuf, 2]]);
+
+  gl.disable(gl.DEPTH_TEST);
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+}
+
+/* ================= Interaction ================= */
+
+let rotY = -0.4, rotX = 0.17;
+let zoom = 1, targetZoom = 1;
+let scatterCur = 0, scatterTarget = 0;
+let dragging = false, lastX = 0, lastY = 0;
+const mouse = { x: -9999, y: -9999, on: false };
+
+canvas.addEventListener('mousemove', (e) => {
+  mouse.x = e.clientX; mouse.y = e.clientY; mouse.on = true;
+  if (dragging) {
+    rotY += (e.clientX - lastX) * 0.005;
+    rotX += (e.clientY - lastY) * 0.005;
+    rotX = Math.max(-0.35, Math.min(1.05, rotX));
+    lastX = e.clientX; lastY = e.clientY;
+  }
+});
+canvas.addEventListener('mousedown', (e) => { dragging = true; lastX = e.clientX; lastY = e.clientY; });
+window.addEventListener('mouseup', () => { dragging = false; });
+canvas.addEventListener('mouseleave', () => { mouse.on = false; dragging = false; });
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  targetZoom = Math.min(2.2, Math.max(0.5, targetZoom * (e.deltaY > 0 ? 0.92 : 1.08)));
+}, { passive: false });
+
+canvas.addEventListener('touchstart', (e) => {
+  const t = e.touches[0];
+  mouse.x = t.clientX; mouse.y = t.clientY; mouse.on = true;
+}, { passive: true });
+canvas.addEventListener('touchmove', (e) => {
+  e.preventDefault();
+  const t = e.touches[0];
+  mouse.x = t.clientX; mouse.y = t.clientY; mouse.on = true;
+}, { passive: false });
+canvas.addEventListener('touchend', () => { mouse.on = false; });
+
+const btnMode = document.getElementById('btn-mode');
+const btnReset = document.getElementById('btn-reset');
+function toggleScatter() {
+  scatterTarget = scatterTarget === 0 ? 1 : 0;
+  btnMode.textContent = scatterTarget === 1 ? 'Reassemble' : 'Disperse';
+}
+function resetView() {
+  rotY = -0.4; rotX = 0.17; targetZoom = 1;
+  scatterTarget = 0; btnMode.textContent = 'Disperse';
+}
+btnMode.addEventListener('click', toggleScatter);
+btnReset.addEventListener('click', resetView);
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Space') { e.preventDefault(); toggleScatter(); }
+  else if (e.code === 'KeyR') resetView();
+});
+
+/* ================= Auto quality tuning ================= */
+
+const statCount = document.getElementById('stat-count');
+const statFps = document.getElementById('stat-fps');
+const statMode = document.getElementById('stat-mode');
+
+let tuneAcc = 0, tuneFrames = 0, lastFps = 0, slowStreak = 0;
+function autotune(fps) {
+  lastFps = fps;
+  if (fps > 57 && N < MAX_N) N = Math.min(MAX_N, Math.round(N * 1.15));
+  else if (fps < 45 && N > MIN_N) N = Math.max(MIN_N, Math.round(N * 0.9));
+  if (fps < 32) {
+    slowStreak++;
+    if (slowStreak >= 3 && dpr > 1) { dpr = Math.max(1, dpr - 0.5); resize(); slowStreak = 0; }
+  } else slowStreak = 0;
+  statCount.textContent = N.toLocaleString('en-US');
+  statFps.textContent = Math.round(fps);
+}
+
+/* ================= Frame loop ================= */
+
+function frame(now) {
+  try {
+    const dt = Math.min(50, now - lastT); lastT = now;
+    const dts = dt / 1000;
+    const dt60 = Math.min(2.5, Math.max(0.25, dt / 16.666));
+
+    tuneAcc += dt; tuneFrames++;
+    if (tuneAcc >= 800) { autotune(tuneFrames * 1000 / tuneAcc); tuneAcc = 0; tuneFrames = 0; }
+
+    rotY += 0.05 * dts * (dragging ? 0.15 : 1);
+    zoom += (targetZoom - zoom) * 0.08;
+    scatterCur += (scatterTarget - scatterCur) * 0.045;
+    const bob = Math.sin(now * 0.001 * 1.15) * 9;
+    const cy = Math.cos(rotY), sy = Math.sin(rotY), cx = Math.cos(rotX), sx = Math.sin(rotX);
+
+    // ---- simulation pass (transform feedback) ----
+    gl.useProgram(simProg);
+    gl.uniform4f(uS.u_rot, cy, sy, cx, sx);
+    gl.uniform1f(uS.u_time, now * 0.001);
+    gl.uniform1f(uS.u_dt60, dt60);
+    gl.uniform3f(uS.u_mouse, mouse.x, mouse.y, (mouse.on && !dragging) ? 1 : 0);
+    gl.uniform2f(uS.u_viewport, canvas.clientWidth, canvas.clientHeight);
+    gl.uniform1f(uS.u_fov, FOV * zoom);
+    gl.uniform1f(uS.u_camZ, CAMZ);
+    gl.uniform1f(uS.u_mouseR, MOUSE_R);
+    gl.uniform1f(uS.u_scatter, scatterCur);
+    gl.uniform1f(uS.u_bob, bob);
+
+    gl.bindVertexArray(vaoSim[phase]);
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, posBuf[1 - phase]);
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 1, velBuf[1 - phase]);
+    gl.enable(gl.RASTERIZER_DISCARD);
+    gl.beginTransformFeedback(gl.POINTS);
+    gl.drawArrays(gl.POINTS, 0, N);
+    gl.endTransformFeedback();
+    gl.disable(gl.RASTERIZER_DISCARD);
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 1, null);
+    gl.bindVertexArray(null);
+
+    // ---- render pass ----
+    gl.clearColor(0.968, 0.973, 0.981, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    // floor with grid + soft shadow
+    gl.useProgram(floorProg);
+    gl.uniform4f(uF.u_rot, cy, sy, cx, sx);
+    gl.uniform2f(uF.u_viewport, canvas.clientWidth, canvas.clientHeight);
+    gl.uniform1f(uF.u_fov, FOV * zoom);
+    gl.uniform1f(uF.u_camZ, CAMZ);
+    gl.uniform1f(uF.u_floorY, FLOOR_Y);
+    gl.uniform1f(uF.u_bob, bob);
+    gl.bindVertexArray(vaoFloor);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.bindVertexArray(null);
+
+    // particles + floor reflection
+    const readVAO = vaoDraw[1 - phase];
+    gl.useProgram(renderProg);
+    gl.uniform4f(uR.u_rot, cy, sy, cx, sx);
+    gl.uniform2f(uR.u_viewport, canvas.clientWidth, canvas.clientHeight);
+    gl.uniform1f(uR.u_fov, FOV * zoom);
+    gl.uniform1f(uR.u_camZ, CAMZ);
+    gl.uniform1f(uR.u_dpr, dpr);
+    gl.uniform1f(uR.u_floorY, FLOOR_Y);
+    gl.uniform1f(uR.u_reflect, 1);
+    gl.bindVertexArray(readVAO);
+    gl.drawArrays(gl.POINTS, 0, N);
+    gl.uniform1f(uR.u_reflect, 0);
+    gl.drawArrays(gl.POINTS, 0, N);
+    gl.bindVertexArray(null);
+
+    phase = 1 - phase;
+
+    if (firstFrame) {
+      firstFrame = false;
+      loadingEl.classList.add('hide');
+    }
+    // HUD mode label
+    if (scatterTarget === 1) statMode.textContent = scatterCur > 0.9 ? 'Dispersed' : 'Dispersing…';
+    else statMode.textContent = scatterCur > 0.02 ? 'Assembling…' : 'Solid';
+
+    requestAnimationFrame(frame);
+  } catch (err) {
+    fail('Something went wrong while rendering: ' + err.message);
+  }
+}
+
+let lastT = performance.now();
+
+/* ================= Boot ================= */
+
+setTimeout(() => {
+  try {
+    initGL();
+    requestAnimationFrame((t) => { lastT = t; requestAnimationFrame(frame); });
+  } catch (err) {
+    fail('Could not start the particle engine: ' + err.message);
+  }
+}, 40);
+
+})();
+</script>
+</body>
+</html>
